@@ -5,8 +5,10 @@ import Screen from '../models/Screen.js';
 import Show from '../models/Show.js';
 import Movie from '../models/Movie.js';
 import Booking from '../models/Booking.js';
+import Payment from '../models/Payment.js';
 import User from '../models/User.js';
 import TheatreRequest from '../models/TheatreRequest.js';
+import { confirmBookingAndBookSeats, releaseBookingLocks } from '../services/seatLockService.js';
 import { verifyQrToken } from '../services/ticketService.js';
 import { isValidCoordinates } from '../utils/validators.js';
 import { create400SeatLayout } from '../utils/screenLayout.js';
@@ -38,9 +40,9 @@ export const getAdminOverview = async (req, res, next) => {
       City.countDocuments({ isActive: true }),
       Booking.countDocuments(),
       Booking.countDocuments({ bookingStatus: 'CONFIRMED' }),
-      Booking.countDocuments({ bookingStatus: 'PENDING', paymentStatus: 'PENDING' }),
+      Payment.countDocuments({ status: { $in: ['PENDING', 'UNDER_VERIFICATION'] } }),
       Booking.aggregate([
-        { $match: { bookingStatus: 'CONFIRMED', paymentStatus: 'PAID' } },
+        { $match: { bookingStatus: 'CONFIRMED', paymentStatus: { $in: ['VERIFIED', 'PAID'] } } },
         { $group: { _id: null, total: { $sum: '$totalAmount' } } },
       ]),
       Booking.find()
@@ -154,7 +156,22 @@ export const toggleAdminCity = async (req, res, next) => {
 // --- Theatres & Screens ---
 export const createAdminTheatre = async (req, res, next) => {
   try {
-    const { name, cityId, address, longitude, latitude, amenities } = req.body;
+    const {
+      name,
+      cityId,
+      address,
+      district = '',
+      cityName = '',
+      state = '',
+      pinCode = '',
+      phone = '',
+      venueType = 'Multiplex',
+      screensCount = 1,
+      latitude,
+      longitude,
+      amenities,
+    } = req.body;
+
     if (!name || !cityId || !address || !isValidCoordinates(longitude, latitude)) {
       return res.status(400).json({
         success: false,
@@ -162,12 +179,40 @@ export const createAdminTheatre = async (req, res, next) => {
       });
     }
 
+    const city = await City.findById(cityId);
+    if (!city) {
+      return res.status(404).json({ success: false, message: 'Selected city not found.' });
+    }
+
+    // Prevent duplicate theatre records in the same city
+    const escapedName = name.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const duplicate = await Theatre.findOne({
+      cityId,
+      name: new RegExp(`^${escapedName}$`, 'i'),
+      isActive: true,
+    });
+    if (duplicate) {
+      return res.status(409).json({
+        success: false,
+        message: `A theatre named "${duplicate.name}" already exists in ${city.name}.`,
+      });
+    }
+
+    const numScreens = Math.min(Math.max(Number(screensCount) || 1, 1), 20);
+
     const theatre = await Theatre.create({
       name: name.trim(),
       cityId,
       address: address.trim(),
+      district: district.trim() || city.district || '',
+      cityName: cityName.trim() || city.name,
+      state: state.trim() || city.state,
+      pinCode: String(pinCode || '').trim(),
+      phone: String(phone || '').trim(),
+      venueType,
+      source: 'imovies',
       location: { type: 'Point', coordinates: [Number(longitude), Number(latitude)] },
-      screens: 1,
+      screens: numScreens,
       amenities: Array.isArray(amenities) ? amenities : ['Dolby Atmos', 'AC Auditorium'],
       isDemo: false,
       isActive: true,
@@ -175,17 +220,83 @@ export const createAdminTheatre = async (req, res, next) => {
 
     const defaultRows = create400SeatLayout();
     const totalSeats = defaultRows.reduce((s, r) => s + r.seatCount, 0);
-    await Screen.create({
-      theatreId: theatre._id,
-      name: `Screen 1 - ${totalSeats} Seats (Dolby Atmos)`,
-      format: '2D Dolby Atmos',
-      rows: defaultRows,
-      totalSeats,
-      isActive: true,
-    });
+    const screenPayloads = [];
+    for (let i = 1; i <= numScreens; i++) {
+      screenPayloads.push({
+        theatreId: theatre._id,
+        name: `Screen ${i} - ${totalSeats} Seats (Dolby Atmos)`,
+        format: i === 1 ? '2D Dolby Atmos' : '4K Laser',
+        rows: defaultRows,
+        totalSeats,
+        isActive: true,
+      });
+    }
+    await Screen.insertMany(screenPayloads);
 
-    const populated = await Theatre.findById(theatre._id).populate('cityId', 'name state');
+    const populated = await Theatre.findById(theatre._id).populate('cityId', 'name district state');
     res.status(201).json({ success: true, theatre: populated });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const updateAdminTheatre = async (req, res, next) => {
+  try {
+    const {
+      name,
+      cityId,
+      address,
+      district,
+      cityName,
+      state,
+      pinCode,
+      phone,
+      venueType,
+      latitude,
+      longitude,
+      isActive,
+    } = req.body;
+
+    const theatre = await Theatre.findById(req.params.id);
+    if (!theatre) {
+      return res.status(404).json({ success: false, message: 'Theatre not found.' });
+    }
+
+    if (name !== undefined) theatre.name = name.trim();
+    if (cityId !== undefined) theatre.cityId = cityId;
+    if (address !== undefined) theatre.address = address.trim();
+    if (district !== undefined) theatre.district = district.trim();
+    if (cityName !== undefined) theatre.cityName = cityName.trim();
+    if (state !== undefined) theatre.state = state.trim();
+    if (pinCode !== undefined) theatre.pinCode = String(pinCode).trim();
+    if (phone !== undefined) theatre.phone = String(phone).trim();
+    if (venueType !== undefined) theatre.venueType = venueType;
+    if (isActive !== undefined) theatre.isActive = Boolean(isActive);
+
+    if (latitude !== undefined && longitude !== undefined && isValidCoordinates(longitude, latitude)) {
+      theatre.location = {
+        type: 'Point',
+        coordinates: [Number(longitude), Number(latitude)],
+      };
+    }
+
+    await theatre.save();
+    const populated = await Theatre.findById(theatre._id).populate('cityId', 'name district state');
+    res.status(200).json({ success: true, theatre: populated });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const deleteAdminTheatre = async (req, res, next) => {
+  try {
+    const theatre = await Theatre.findById(req.params.id);
+    if (!theatre) {
+      return res.status(404).json({ success: false, message: 'Theatre not found.' });
+    }
+    theatre.isActive = false;
+    await theatre.save();
+    res.status(200).json({ success: true, message: 'Theatre deactivated.', theatre });
   } catch (error) {
     next(error);
   }
@@ -385,7 +496,7 @@ export const verifyAdminTicket = async (req, res, next) => {
       });
     }
 
-    if (booking.bookingStatus !== 'CONFIRMED' || booking.paymentStatus !== 'PAID') {
+    if (booking.bookingStatus !== 'CONFIRMED' || !['VERIFIED', 'PAID'].includes(booking.paymentStatus)) {
       return res.status(200).json({
         success: false,
         status: 'INVALID',
@@ -526,6 +637,114 @@ export const rejectTheatreRequest = async (req, res, next) => {
       success: true,
       message: 'Cinema request rejected.',
       request,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// --- Admin Manual UPI Payment Verification ---
+export const getAdminPayments = async (req, res, next) => {
+  try {
+    const { status } = req.query;
+    const filter = {};
+    if (status && status !== 'ALL') {
+      filter.status = status;
+    }
+
+    const payments = await Payment.find(filter)
+      .populate('userId', 'name email phone')
+      .populate({
+        path: 'bookingId',
+        populate: [
+          { path: 'showId', populate: [{ path: 'movieId', select: 'title' }, { path: 'theatreId', select: 'name' }] },
+        ],
+      })
+      .sort({ submittedAt: -1, createdAt: -1 })
+      .limit(100);
+
+    res.status(200).json({ success: true, payments });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const verifyAdminPayment = async (req, res, next) => {
+  try {
+    const payment = await Payment.findById(req.params.id);
+    if (!payment) {
+      return res.status(404).json({ success: false, message: 'Payment record not found.' });
+    }
+
+    if (payment.status === 'VERIFIED') {
+      return res.status(200).json({ success: true, message: 'Payment already verified.', payment });
+    }
+
+    if (payment.status !== 'UNDER_VERIFICATION') {
+      return res.status(400).json({
+        success: false,
+        message: `Only UNDER_VERIFICATION payments can be verified (current: ${payment.status}).`,
+      });
+    }
+
+    const booking = await Booking.findById(payment.bookingId);
+    if (!booking) {
+      return res.status(404).json({ success: false, message: 'Associated booking not found.' });
+    }
+
+    await confirmBookingAndBookSeats(booking);
+
+    payment.status = 'VERIFIED';
+    payment.verifiedBy = req.user._id;
+    payment.verifiedAt = new Date();
+    payment.rejectionReason = null;
+    await payment.save();
+
+    res.status(200).json({
+      success: true,
+      message: 'UPI payment verified! Booking confirmed and digital ticket issued.',
+      payment,
+      booking,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const rejectAdminPayment = async (req, res, next) => {
+  try {
+    const { reason } = req.body;
+    const payment = await Payment.findById(req.params.id);
+    if (!payment) {
+      return res.status(404).json({ success: false, message: 'Payment record not found.' });
+    }
+
+    if (payment.status === 'VERIFIED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot reject an already verified payment. Use booking cancellation instead.',
+      });
+    }
+
+    const booking = await Booking.findById(payment.bookingId);
+    if (booking) {
+      await releaseBookingLocks(booking, {
+        bookingStatus: 'CANCELLED',
+        paymentStatus: 'REJECTED',
+      });
+    }
+
+    payment.status = 'REJECTED';
+    payment.verifiedBy = req.user._id;
+    payment.verifiedAt = new Date();
+    payment.rejectionReason = reason ? String(reason).trim() : 'Transaction not found in bank/UPI statement';
+    await payment.save();
+
+    res.status(200).json({
+      success: true,
+      message: 'Payment rejected and reserved seats released.',
+      payment,
+      booking,
     });
   } catch (error) {
     next(error);

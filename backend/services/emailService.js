@@ -55,7 +55,11 @@ export const sendRegistrationEmail = async (user) => {
 };
 
 export const sendBookingConfirmationEmail = async ({ user, booking, pdfBuffer }) => {
-  if (!user?.email || booking.bookingStatus !== 'CONFIRMED' || booking.paymentStatus !== 'PAID') {
+  if (
+    !user?.email ||
+    booking.bookingStatus !== 'CONFIRMED' ||
+    !['VERIFIED', 'PAID'].includes(booking.paymentStatus)
+  ) {
     return { skipped: true };
   }
 

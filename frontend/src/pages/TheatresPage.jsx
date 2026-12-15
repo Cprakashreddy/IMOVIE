@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import {
   MapPin,
   Navigation,
@@ -6,17 +6,20 @@ import {
   Map as MapIcon,
   ExternalLink,
   MonitorPlay,
+  Phone,
+  Globe,
 } from 'lucide-react';
 import api from '../services/api';
 import { useLocation } from '../context/LocationContext';
+import { useSocket } from '../context/SocketContext';
 import { TheatreMapView } from '../components/TheatreMapView';
 
 const DISTANCE_FILTERS = [
-  { label: 'All in City', value: null },
   { label: '5 km', value: 5 },
   { label: '10 km', value: 10 },
   { label: '25 km', value: 25 },
   { label: '50 km', value: 50 },
+  { label: '100 km', value: 100 },
 ];
 
 export const TheatresPage = () => {
@@ -31,56 +34,61 @@ export const TheatresPage = () => {
   } = useLocation();
 
   const [radiusKm, setRadiusKm] = useState(25);
-  const [viewMode, setViewMode] = useState('list'); // list | map
-  const [useGpsNearby, setUseGpsNearby] = useState(false);
+  const [viewMode, setViewMode] = useState('list');
   const [theatres, setTheatres] = useState([]);
   const [referencePoint, setReferencePoint] = useState(null);
+  const [expandedSearch, setExpandedSearch] = useState(false);
+  const [attribution, setAttribution] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const { subscribe, reconnectTick } = useSocket();
 
-  useEffect(() => {
-    if (userCoords && gpsStatus === 'granted') {
-      setUseGpsNearby(true);
-    }
-  }, [userCoords, gpsStatus]);
-
-  useEffect(() => {
-    const fetchTheatres = async () => {
-      try {
-        setLoading(true);
-        setError(null);
-
-        if (useGpsNearby && userCoords) {
-          const params = {
-            longitude: userCoords.longitude,
-            latitude: userCoords.latitude,
-            radius: radiusKm || 50,
-          };
-          const { data } = await api.get('/theatres/nearby', { params });
-          setTheatres(data.theatres || []);
-          setReferencePoint(data.referencePoint);
-        } else if (selectedCity?._id) {
-          const params = { cityId: selectedCity._id };
-          if (radiusKm) params.radius = radiusKm;
-          if (userCoords) {
-            params.longitude = userCoords.longitude;
-            params.latitude = userCoords.latitude;
+  const fetchTheatres = useCallback(async () => {
+    const coords = userCoords
+      ? { latitude: userCoords.latitude, longitude: userCoords.longitude, source: 'gps' }
+      : selectedCity?.center?.coordinates
+        ? {
+            latitude: selectedCity.center.coordinates[1],
+            longitude: selectedCity.center.coordinates[0],
+            source: 'city_center',
           }
-          const { data } = await api.get('/theatres', { params });
-          setTheatres(data.theatres || []);
-          setReferencePoint(data.referencePoint);
-        } else {
-          setTheatres([]);
-        }
-      } catch (err) {
-        setError(err.friendlyMessage || 'Failed to load theatres.');
-      } finally {
-        setLoading(false);
-      }
-    };
+        : null;
 
+    if (!coords) {
+      setTheatres([]);
+      setLoading(false);
+      return;
+    }
+
+    try {
+      setLoading(true);
+      setError(null);
+      const { data } = await api.get('/theatres/discover', {
+        params: {
+          longitude: coords.longitude,
+          latitude: coords.latitude,
+          radius: radiusKm,
+          source: coords.source,
+        },
+      });
+      setTheatres(data.theatres || []);
+      setReferencePoint(data.referencePoint);
+      setExpandedSearch(Boolean(data.expandedSearch));
+      setAttribution(data.attribution || '');
+    } catch (err) {
+      setError(err.friendlyMessage || 'Failed to discover nearby theatres.');
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedCity, userCoords, radiusKm]);
+
+  useEffect(() => {
     fetchTheatres();
-  }, [selectedCity?._id, userCoords, useGpsNearby, radiusKm]);
+  }, [fetchTheatres, reconnectTick]);
+
+  useEffect(() => {
+    return subscribe('catalog:theatres_updated', fetchTheatres);
+  }, [subscribe, fetchTheatres]);
 
   return (
     <div className="container section">
@@ -89,17 +97,13 @@ export const TheatresPage = () => {
           <h1 className="section-title">
             <MapPin size={24} style={{ color: 'var(--accent-crimson)' }} />
             <span>
-              {useGpsNearby && userCoords
+              {userCoords
                 ? 'Nearby Theatres (Live GPS)'
-                : `Theatres in ${selectedCity?.name || 'Selected City'}`}
+                : `Theatres near ${selectedCity?.displayName || selectedCity?.name || 'Your Location'}`}
             </span>
           </h1>
           <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', marginTop: 4 }}>
-            Sorted by distance from{' '}
-            {referencePoint?.source === 'gps'
-              ? 'your GPS coordinates'
-              : `${selectedCity?.name || 'city'} center`}
-            .
+            Showing IMovies-registered cinemas and OpenStreetMap-discovered theatres sorted by nearest distance.
           </p>
         </div>
 
@@ -107,13 +111,10 @@ export const TheatresPage = () => {
           <button
             type="button"
             className="btn btn-secondary"
-            onClick={() => {
-              setUseGpsNearby(false);
-              setIsCityModalOpen(true);
-            }}
+            onClick={() => setIsCityModalOpen(true)}
           >
             <MapPin size={16} />
-            {selectedCity ? selectedCity.name : 'Select City'}
+            {selectedCity ? selectedCity.name : 'Select Location'}
           </button>
 
           <button
@@ -123,19 +124,16 @@ export const TheatresPage = () => {
             disabled={gpsStatus === 'requesting'}
           >
             <Navigation size={16} />
-            {gpsStatus === 'requesting' ? 'Detecting GPS...' : 'Use My GPS'}
+            {gpsStatus === 'requesting' ? 'Detecting GPS...' : 'Detect My Location'}
           </button>
 
-          {useGpsNearby && userCoords && (
+          {userCoords && (
             <button
               type="button"
               className="btn btn-ghost"
-              onClick={() => {
-                setUseGpsNearby(false);
-                clearGpsLocation();
-              }}
+              onClick={clearGpsLocation}
             >
-              Switch to City Mode
+              Use Selected City
             </button>
           )}
         </div>
@@ -144,6 +142,14 @@ export const TheatresPage = () => {
       {gpsError && (
         <div className="alert alert-error">
           <span>{gpsError}</span>
+        </div>
+      )}
+
+      {expandedSearch && (
+        <div className="alert alert-info">
+          <span>
+            No theatres found within {radiusKm} km of this location — showing theatres in nearby towns and cities within 100 km.
+          </span>
         </div>
       )}
 
@@ -196,25 +202,25 @@ export const TheatresPage = () => {
       {loading ? (
         <div className="state-box">
           <div className="spinner" />
-          <p>Searching theatres and calculating distances...</p>
+          <p>Discovering nearby theatres across IMovies & OpenStreetMap...</p>
         </div>
       ) : error ? (
         <div className="alert alert-error">{error}</div>
       ) : theatres.length === 0 ? (
         <div className="state-box">
           <p style={{ marginBottom: 12 }}>
-            No theatres found within {radiusKm ? `${radiusKm} km` : 'this city'}. Try increasing the
-            distance filter to 50 km or selecting All in City.
+            No theatres were found within 100 km in our database or OpenStreetMap for this location.
+            OpenStreetMap coverage may be incomplete in some rural areas.
           </p>
-          <button type="button" className="btn btn-secondary" onClick={() => setRadiusKm(null)}>
-            Show All Theatres in {selectedCity?.name || 'City'}
+          <button type="button" className="btn btn-secondary" onClick={() => setIsCityModalOpen(true)}>
+            Try Another Indian City or PIN Code
           </button>
         </div>
       ) : viewMode === 'map' ? (
         <TheatreMapView
           theatres={theatres}
           referencePoint={referencePoint}
-          radiusKm={radiusKm || 50}
+          radiusKm={referencePoint?.radiusKm || radiusKm}
         />
       ) : (
         <div className="theatre-grid">
@@ -224,31 +230,61 @@ export const TheatresPage = () => {
                 <div
                   style={{
                     display: 'flex',
-                    justifyContent: 'flex-end',
+                    justifyContent: 'space-between',
                     alignItems: 'center',
                     gap: 8,
                     marginBottom: 10,
+                    flexWrap: 'wrap',
                   }}
                 >
+                  <span className={`tag ${theatre.isRegistered ? 'tag-demo' : ''}`}>
+                    {theatre.isRegistered ? 'IMovies Partner' : 'Discovered (OSM)'}
+                  </span>
                   <span className="tag tag-distance">{theatre.distanceKm} km away</span>
                 </div>
 
                 <h3 style={{ fontSize: '1.12rem', marginBottom: 6 }}>{theatre.name}</h3>
-                <p style={{ color: 'var(--text-secondary)', fontSize: '0.88rem', marginBottom: 12 }}>
+                <p style={{ color: 'var(--text-secondary)', fontSize: '0.86rem', marginBottom: 8 }}>
                   <MapPin size={14} style={{ display: 'inline', marginRight: 5 }} />
                   {theatre.address}
                 </p>
 
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                  <span className="tag">
-                    <MonitorPlay size={13} /> {theatre.screens} Screens
-                  </span>
-                  {theatre.amenities?.map((a) => (
-                    <span key={a} className="tag">
-                      {a}
-                    </span>
-                  ))}
+                <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: 10 }}>
+                  {[theatre.cityName, theatre.district, theatre.state, theatre.pinCode]
+                    .filter(Boolean)
+                    .join(' • ')}
                 </div>
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {theatre.venueType && <span className="tag">{theatre.venueType}</span>}
+                  {theatre.screens > 0 && (
+                    <span className="tag">
+                      <MonitorPlay size={13} /> {theatre.screens} Screen{theatre.screens > 1 ? 's' : ''}
+                    </span>
+                  )}
+                  {theatre.phone && (
+                    <span className="tag">
+                      <Phone size={12} /> {theatre.phone}
+                    </span>
+                  )}
+                  {theatre.website && (
+                    <a
+                      href={theatre.website}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="tag"
+                      style={{ color: 'var(--accent-sky)' }}
+                    >
+                      <Globe size={12} /> Website
+                    </a>
+                  )}
+                </div>
+
+                {!theatre.isRegistered && (
+                  <p style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginTop: 10 }}>
+                    Online ticket booking is not yet enabled for this theatre on IMovies.
+                  </p>
+                )}
               </div>
 
               <a
@@ -263,6 +299,12 @@ export const TheatresPage = () => {
             </div>
           ))}
         </div>
+      )}
+
+      {attribution && (
+        <p style={{ marginTop: 24, fontSize: '0.78rem', color: 'var(--text-muted)', textAlign: 'center' }}>
+          Location & discovered cinema data: {attribution}. Theatre coverage depends on community & partner listings.
+        </p>
       )}
     </div>
   );

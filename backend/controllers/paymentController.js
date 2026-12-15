@@ -1,19 +1,17 @@
+import crypto from 'crypto';
 import mongoose from 'mongoose';
 import Booking from '../models/Booking.js';
 import Payment from '../models/Payment.js';
-import {
-  createRazorpayOrder,
-  isRazorpayConfigured,
-  verifyPaymentSignature,
-  verifyWebhookSignature,
-} from '../services/razorpayService.js';
+import Show from '../models/Show.js';
 import {
   confirmBookingAndBookSeats,
   releaseBookingLocks,
   releaseExpiredLocks,
 } from '../services/seatLockService.js';
 
-export const createOrder = async (req, res, next) => {
+const VERIFICATION_HOLD_MS = 30 * 60 * 1000; // 30 minutes hold while admin checks bank/UPI statement
+
+export const createUpiOrder = async (req, res, next) => {
   try {
     const { bookingId } = req.body;
     if (!bookingId || !mongoose.Types.ObjectId.isValid(bookingId)) {
@@ -39,88 +37,57 @@ export const createOrder = async (req, res, next) => {
     }
 
     if (booking.lockExpiresAt.getTime() <= Date.now()) {
-      await releaseBookingLocks(booking, { bookingStatus: 'EXPIRED', paymentStatus: 'FAILED' });
+      await releaseBookingLocks(booking, { bookingStatus: 'EXPIRED', paymentStatus: 'EXPIRED' });
       return res.status(410).json({
         success: false,
         message: 'Your seat reservation has expired. Please select seats again.',
       });
     }
 
-    // Never trust frontend amounts — always compute paise from backend Booking.totalAmount
-    const amountInPaise = Math.round(booking.totalAmount * 100);
-
-    // Idempotency: reuse existing CREATED order for this pending booking
+    // Reuse existing PENDING payment for this booking idempotently
     const existingPayment = await Payment.findOne({
       bookingId: booking._id,
-      status: 'CREATED',
+      status: { $in: ['PENDING', 'UNDER_VERIFICATION'] },
     });
 
     if (existingPayment) {
       return res.status(200).json({
         success: true,
-        order: {
-          id: existingPayment.razorpayOrderId,
-          amount: existingPayment.amountInPaise,
-          currency: existingPayment.currency,
-        },
-        keyId: process.env.RAZORPAY_KEY_ID,
-        bookingId: booking._id,
-        bookingReference: booking.bookingReference,
-      });
-    }
-
-    if (!isRazorpayConfigured()) {
-      const localOrderId = `order_upi_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      await Payment.create({
-        bookingId: booking._id,
-        userId: req.user._id,
-        razorpayOrderId: localOrderId,
-        amountInPaise,
-        amountInInr: booking.totalAmount,
-        currency: 'INR',
-        status: 'CREATED',
-      });
-
-      return res.status(201).json({
-        success: true,
         paymentMode: 'upi_qr',
-        order: {
-          id: localOrderId,
-          amount: amountInPaise,
-          currency: 'INR',
+        payment: {
+          id: existingPayment._id,
+          paymentReference: existingPayment.paymentReference,
+          amount: existingPayment.amountInInr,
+          currency: existingPayment.currency,
+          status: existingPayment.status,
         },
         bookingId: booking._id,
         bookingReference: booking.bookingReference,
       });
     }
 
-    const rzpOrder = await createRazorpayOrder({
-      amountInPaise,
-      receipt: booking.bookingReference,
-      notes: {
-        bookingId: String(booking._id),
-        userId: String(req.user._id),
-      },
-    });
+    const paymentReference = `UPI-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 
-    await Payment.create({
+    const payment = await Payment.create({
       bookingId: booking._id,
       userId: req.user._id,
-      razorpayOrderId: rzpOrder.id,
-      amountInPaise,
+      paymentReference,
       amountInInr: booking.totalAmount,
-      currency: rzpOrder.currency || 'INR',
-      status: 'CREATED',
+      currency: 'INR',
+      paymentMethod: 'UPI_QR',
+      status: 'PENDING',
     });
 
     res.status(201).json({
       success: true,
-      order: {
-        id: rzpOrder.id,
-        amount: rzpOrder.amount,
-        currency: rzpOrder.currency,
+      paymentMode: 'upi_qr',
+      payment: {
+        id: payment._id,
+        paymentReference: payment.paymentReference,
+        amount: payment.amountInInr,
+        currency: payment.currency,
+        status: payment.status,
       },
-      keyId: process.env.RAZORPAY_KEY_ID,
       bookingId: booking._id,
       bookingReference: booking.bookingReference,
     });
@@ -129,29 +96,20 @@ export const createOrder = async (req, res, next) => {
   }
 };
 
-export const verifyPayment = async (req, res, next) => {
+export const submitUpiUtr = async (req, res, next) => {
   try {
-    const {
-      bookingId,
-      razorpay_order_id: orderId,
-      razorpay_payment_id: paymentId,
-      razorpay_signature: signature,
-    } = req.body;
+    const { bookingId, paymentReference, utrNumber } = req.body;
 
-    if (!bookingId || !orderId || !paymentId || !signature) {
+    if (!bookingId || !mongoose.Types.ObjectId.isValid(bookingId)) {
+      return res.status(400).json({ success: false, message: 'Valid bookingId is required.' });
+    }
+
+    const cleanUtr = String(utrNumber || '').trim().toUpperCase();
+    if (!/^[A-Z0-9]{8,22}$/.test(cleanUtr)) {
       return res.status(400).json({
         success: false,
-        message: 'bookingId, razorpay_order_id, razorpay_payment_id, and razorpay_signature are required.',
+        message: 'Please enter a valid UPI Transaction / UTR Number (8 to 22 alphanumeric characters).',
       });
-    }
-
-    const payment = await Payment.findOne({ razorpayOrderId: orderId, bookingId });
-    if (!payment) {
-      return res.status(404).json({ success: false, message: 'Payment order record not found.' });
-    }
-
-    if (String(payment.userId) !== String(req.user._id)) {
-      return res.status(403).json({ success: false, message: 'Access denied.' });
     }
 
     const booking = await Booking.findById(bookingId);
@@ -159,42 +117,128 @@ export const verifyPayment = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Booking not found.' });
     }
 
-    // Prevent duplicate payment processing
-    if (payment.status === 'CAPTURED' && booking.bookingStatus === 'CONFIRMED') {
+    if (String(booking.userId) !== String(req.user._id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    if (booking.bookingStatus === 'CONFIRMED') {
+      return res.status(400).json({
+        success: false,
+        message: 'This booking is already confirmed.',
+      });
+    }
+
+    if (booking.bookingStatus === 'CANCELLED') {
+      return res.status(400).json({
+        success: false,
+        message: 'This booking was cancelled.',
+      });
+    }
+
+    // Prevent reuse of UTR across any other payment
+    const duplicateUtr = await Payment.findOne({
+      utrNumber: cleanUtr,
+      bookingId: { $ne: booking._id },
+    });
+    if (duplicateUtr) {
+      return res.status(409).json({
+        success: false,
+        message: 'This UPI Transaction / UTR Number has already been submitted for another booking.',
+      });
+    }
+
+    let payment = await Payment.findOne({
+      bookingId: booking._id,
+      ...(paymentReference ? { paymentReference } : {}),
+    }).sort({ createdAt: -1 });
+
+    if (!payment) {
+      payment = await Payment.create({
+        bookingId: booking._id,
+        userId: req.user._id,
+        paymentReference: `UPI-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+        amountInInr: booking.totalAmount,
+        currency: 'INR',
+        paymentMethod: 'UPI_QR',
+        status: 'PENDING',
+      });
+    }
+
+    if (payment.status === 'VERIFIED') {
       return res.status(200).json({
         success: true,
-        message: 'Payment already verified and booking confirmed.',
+        message: 'Payment is already verified.',
+        payment,
         booking,
       });
     }
 
-    const isValid = verifyPaymentSignature({ orderId, paymentId, signature });
-    if (!isValid) {
-      payment.status = 'FAILED';
-      payment.failureReason = 'Invalid Razorpay HMAC SHA256 signature';
-      await payment.save();
+    // Handle seat lock extension or late payment conflict safely
+    const seatNumbers = booking.seats.map((s) => s.seatNumber);
+    const holdUntil = new Date(Date.now() + VERIFICATION_HOLD_MS);
+    let isLateConflict = false;
 
-      await releaseBookingLocks(booking, {
-        bookingStatus: 'CANCELLED',
-        paymentStatus: 'FAILED',
-      });
+    if (booking.bookingStatus === 'EXPIRED' || booking.lockExpiresAt.getTime() <= Date.now()) {
+      // Late payment: try to re-acquire lock atomically if seats are still free
+      const reLocked = await Show.findOneAndUpdate(
+        {
+          _id: booking.showId,
+          isActive: true,
+          bookedSeats: { $nin: seatNumbers },
+          lockedSeats: {
+            $not: {
+              $elemMatch: {
+                seatNumber: { $in: seatNumbers },
+                lockedUntil: { $gt: new Date() },
+              },
+            },
+          },
+        },
+        {
+          $push: {
+            lockedSeats: {
+              $each: seatNumbers.map((seatNumber) => ({
+                seatNumber,
+                userId: booking.userId,
+                bookingId: booking._id,
+                lockedUntil: holdUntil,
+              })),
+            },
+          },
+        }
+      );
 
-      return res.status(400).json({
-        success: false,
-        message: 'Payment signature verification failed. Seats have been released.',
-      });
+      if (reLocked) {
+        booking.bookingStatus = 'PENDING';
+        booking.lockExpiresAt = holdUntil;
+      } else {
+        isLateConflict = true;
+      }
+    } else {
+      // Extend active seat lock while admin verifies the UPI transaction
+      booking.lockExpiresAt = holdUntil;
+      await Show.updateOne(
+        { _id: booking.showId },
+        { $set: { 'lockedSeats.$[elem].lockedUntil': holdUntil } },
+        { arrayFilters: [{ 'elem.bookingId': booking._id }] }
+      );
     }
 
-    payment.razorpayPaymentId = paymentId;
-    payment.razorpaySignature = signature;
-    payment.status = 'CAPTURED';
+    payment.utrNumber = cleanUtr;
+    payment.status = 'UNDER_VERIFICATION';
+    payment.submittedAt = new Date();
+    payment.isLateConflict = isLateConflict;
     await payment.save();
 
-    await confirmBookingAndBookSeats(booking);
+    booking.paymentStatus = 'UNDER_VERIFICATION';
+    await booking.save();
 
     res.status(200).json({
       success: true,
-      message: 'Payment verified and booking confirmed.',
+      message: isLateConflict
+        ? 'UTR submitted, but your seat lock expired and seats were taken. An admin will review and process a refund.'
+        : 'UTR submitted! Your payment is under admin verification. Your ticket will be issued once verified.',
+      payment,
       booking,
     });
   } catch (error) {
@@ -202,23 +246,11 @@ export const verifyPayment = async (req, res, next) => {
   }
 };
 
-export const confirmUpiPayment = async (req, res, next) => {
+export const confirmDirectUpiPayment = async (req, res, next) => {
   try {
-    const { bookingId, orderId, utrNumber } = req.body;
-    if (!bookingId || !orderId) {
-      return res.status(400).json({
-        success: false,
-        message: 'bookingId and orderId are required.',
-      });
-    }
-
-    const payment = await Payment.findOne({ razorpayOrderId: orderId, bookingId });
-    if (!payment) {
-      return res.status(404).json({ success: false, message: 'Payment order not found.' });
-    }
-
-    if (String(payment.userId) !== String(req.user._id)) {
-      return res.status(403).json({ success: false, message: 'Access denied.' });
+    const { bookingId, paymentReference } = req.body;
+    if (!bookingId || !mongoose.Types.ObjectId.isValid(bookingId)) {
+      return res.status(400).json({ success: false, message: 'Valid bookingId is required.' });
     }
 
     const booking = await Booking.findById(bookingId);
@@ -226,39 +258,57 @@ export const confirmUpiPayment = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Booking not found.' });
     }
 
-    if (payment.status === 'CAPTURED' && booking.bookingStatus === 'CONFIRMED') {
+    if (String(booking.userId) !== String(req.user._id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    if (booking.bookingStatus === 'CONFIRMED') {
       return res.status(200).json({
         success: true,
-        message: 'UPI payment already confirmed.',
+        message: 'Booking is already confirmed.',
         booking,
       });
     }
 
-    if (booking.bookingStatus !== 'PENDING' || booking.lockExpiresAt.getTime() <= Date.now()) {
-      await releaseBookingLocks(booking, { bookingStatus: 'EXPIRED', paymentStatus: 'FAILED' });
+    if (booking.bookingStatus === 'CANCELLED') {
+      return res.status(400).json({ success: false, message: 'This booking was cancelled.' });
+    }
+
+    if (booking.bookingStatus === 'EXPIRED' || booking.lockExpiresAt.getTime() <= Date.now()) {
+      await releaseBookingLocks(booking, { bookingStatus: 'EXPIRED', paymentStatus: 'EXPIRED' });
       return res.status(410).json({
         success: false,
-        message: 'Reservation expired before UPI confirmation. Please select seats again.',
+        message: 'Your seat reservation has expired. Please select seats again.',
       });
     }
 
-    const cleanUtr = utrNumber ? String(utrNumber).trim() : '';
-    if (cleanUtr && cleanUtr.length < 6) {
-      return res.status(400).json({
-        success: false,
-        message: 'UTR / Transaction reference must be at least 6 characters.',
+    let payment = await Payment.findOne({
+      bookingId: booking._id,
+      ...(paymentReference ? { paymentReference } : {}),
+    }).sort({ createdAt: -1 });
+
+    if (!payment) {
+      payment = await Payment.create({
+        bookingId: booking._id,
+        userId: req.user._id,
+        paymentReference: `UPI-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+        amountInInr: booking.totalAmount,
+        currency: 'INR',
+        paymentMethod: 'UPI_QR',
+        status: 'PENDING',
       });
     }
-
-    payment.razorpayPaymentId = cleanUtr || `UPI_${Date.now()}`;
-    payment.status = 'CAPTURED';
-    await payment.save();
 
     await confirmBookingAndBookSeats(booking);
 
+    payment.status = 'VERIFIED';
+    payment.verifiedAt = new Date();
+    await payment.save();
+
     res.status(200).json({
       success: true,
-      message: 'UPI payment confirmed and seats booked.',
+      message: 'Payment completed and ticket confirmed!',
+      payment,
       booking,
     });
   } catch (error) {
@@ -266,9 +316,9 @@ export const confirmUpiPayment = async (req, res, next) => {
   }
 };
 
-export const reportPaymentFailure = async (req, res, next) => {
+export const cancelPendingPayment = async (req, res, next) => {
   try {
-    const { bookingId, razorpay_order_id: orderId, reason } = req.body;
+    const { bookingId, reason } = req.body;
     if (!bookingId || !mongoose.Types.ObjectId.isValid(bookingId)) {
       return res.status(400).json({ success: false, message: 'Valid bookingId is required.' });
     }
@@ -278,101 +328,25 @@ export const reportPaymentFailure = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Booking not found.' });
     }
 
-    if (orderId) {
-      await Payment.updateOne(
-        { razorpayOrderId: orderId, bookingId: booking._id, status: 'CREATED' },
-        { $set: { status: 'FAILED', failureReason: reason || 'Payment cancelled or failed by user' } }
-      );
+    if (booking.bookingStatus === 'CONFIRMED') {
+      return res.status(400).json({ success: false, message: 'Cannot cancel a confirmed booking here.' });
     }
+
+    await Payment.updateMany(
+      { bookingId: booking._id, status: 'PENDING' },
+      { $set: { status: 'EXPIRED', rejectionReason: reason || 'Cancelled by user before UTR submission' } }
+    );
 
     await releaseBookingLocks(booking, {
       bookingStatus: 'CANCELLED',
-      paymentStatus: 'FAILED',
+      paymentStatus: 'REJECTED',
     });
 
     res.status(200).json({
       success: true,
-      message: 'Payment failure recorded and reserved seats released.',
+      message: 'Payment cancelled and reserved seats released.',
       booking,
     });
-  } catch (error) {
-    next(error);
-  }
-};
-
-export const handleWebhook = async (req, res, next) => {
-  try {
-    const signature = req.headers['x-razorpay-signature'];
-    const rawBody = req.body; // Buffer from express.raw()
-
-    if (!verifyWebhookSignature(rawBody, signature)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid Razorpay webhook signature.',
-      });
-    }
-
-    const payload = JSON.parse(rawBody.toString('utf8'));
-    const event = payload.event;
-    const paymentEntity = payload.payload?.payment?.entity;
-    const refundEntity = payload.payload?.refund?.entity;
-    const orderId = paymentEntity?.order_id;
-    const paymentId = paymentEntity?.id || refundEntity?.payment_id;
-    const eventId = req.headers['x-razorpay-event-id'] || `${event}:${paymentId || orderId}`;
-
-    let payment = null;
-    if (orderId) {
-      payment = await Payment.findOne({ razorpayOrderId: orderId });
-    } else if (paymentId) {
-      payment = await Payment.findOne({ razorpayPaymentId: paymentId });
-    }
-
-    if (!payment) {
-      return res.status(200).json({ status: 'ignored_unknown_order' });
-    }
-
-    // Idempotent duplicate webhook check
-    const alreadyProcessed = payment.webhookEvents.some((e) => e.eventId === eventId);
-    if (alreadyProcessed) {
-      return res.status(200).json({ status: 'duplicate_ignored' });
-    }
-
-    payment.webhookEvents.push({ eventId, event });
-
-    const booking = await Booking.findById(payment.bookingId);
-
-    if (event === 'payment.captured') {
-      if (payment.status !== 'CAPTURED') {
-        payment.status = 'CAPTURED';
-        payment.razorpayPaymentId = paymentId;
-      }
-      if (booking && booking.bookingStatus !== 'CONFIRMED') {
-        await confirmBookingAndBookSeats(booking);
-      }
-    } else if (event === 'payment.failed') {
-      if (payment.status !== 'CAPTURED') {
-        payment.status = 'FAILED';
-        payment.failureReason = paymentEntity?.error_description || 'Webhook: payment.failed';
-        if (booking && booking.bookingStatus === 'PENDING') {
-          await releaseBookingLocks(booking, {
-            bookingStatus: 'CANCELLED',
-            paymentStatus: 'FAILED',
-          });
-        }
-      }
-    } else if (event === 'refund.processed') {
-      payment.status = 'REFUNDED';
-      payment.refundId = refundEntity?.id || payment.refundId;
-      if (booking) {
-        booking.paymentStatus = 'REFUNDED';
-        booking.refundStatus = 'PROCESSED';
-        booking.refundId = refundEntity?.id || booking.refundId;
-        await booking.save();
-      }
-    }
-
-    await payment.save();
-    res.status(200).json({ status: 'processed' });
   } catch (error) {
     next(error);
   }

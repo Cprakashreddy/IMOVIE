@@ -1,8 +1,17 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { ArrowLeft, Star, Clock, Calendar, MapPin, Ticket } from 'lucide-react';
+import { ArrowLeft, Star, Clock, Calendar, MapPin, Ticket, Play, X, ExternalLink } from 'lucide-react';
 import api from '../services/api';
 import { useLocation } from '../context/LocationContext';
+import { useSocket } from '../context/SocketContext';
+
+const getYouTubeId = (url) => {
+  if (!url) return null;
+  const match = String(url).match(
+    /(?:youtu\.be\/|youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/))([a-zA-Z0-9_-]{11})/
+  );
+  return match ? match[1] : null;
+};
 
 const getUpcomingDates = () => {
   return [0, 1, 2].map((offset) => {
@@ -23,42 +32,64 @@ const getUpcomingDates = () => {
 export const MovieDetailsPage = () => {
   const { id } = useParams();
   const { selectedCity, setIsCityModalOpen } = useLocation();
+  const { subscribe, reconnectTick } = useSocket();
   const dates = useMemo(() => getUpcomingDates(), []);
 
   const [selectedDate, setSelectedDate] = useState(dates[0].iso);
   const [movie, setMovie] = useState(null);
   const [shows, setShows] = useState([]);
+  const [discoveredTheatres, setDiscoveredTheatres] = useState([]);
+  const [nearbyRadiusKm, setNearbyRadiusKm] = useState(25);
+  const [trailerOpen, setTrailerOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  useEffect(() => {
-    const loadDetails = async () => {
-      try {
-        setLoading(true);
-        setError(null);
-        const movieRes = await api.get(`/movies/${id}`);
-        setMovie(movieRes.data.movie);
+  const loadDetails = useCallback(async () => {
+    try {
+      setLoading(true);
+      setError(null);
+      const movieRes = await api.get(`/movies/${id}`);
+      setMovie(movieRes.data.movie);
 
-        if (selectedCity?._id) {
-          const showsRes = await api.get('/shows', {
+      if (selectedCity?._id) {
+        const showsRes = await api.get('/shows', {
+          params: {
+            movieId: id,
+            cityId: selectedCity._id,
+            date: selectedDate,
+          },
+        });
+        setShows(showsRes.data.shows || []);
+
+        if (selectedCity.center?.coordinates) {
+          const discRes = await api.get('/theatres/discover', {
             params: {
-              movieId: id,
-              cityId: selectedCity._id,
-              date: selectedDate,
+              longitude: selectedCity.center.coordinates[0],
+              latitude: selectedCity.center.coordinates[1],
+              radius: nearbyRadiusKm,
+              source: 'city_center',
             },
           });
-          setShows(showsRes.data.shows || []);
-        } else {
-          setShows([]);
+          setDiscoveredTheatres((discRes.data.theatres || []).filter((t) => !t.isRegistered));
         }
-      } catch (err) {
-        setError(err.friendlyMessage || 'Unable to load movie details.');
-      } finally {
-        setLoading(false);
+      } else {
+        setShows([]);
+        setDiscoveredTheatres([]);
       }
-    };
+    } catch (err) {
+      setError(err.friendlyMessage || 'Unable to load movie details.');
+    } finally {
+      setLoading(false);
+    }
+  }, [id, selectedCity, selectedDate, nearbyRadiusKm]);
+
+  useEffect(() => {
     loadDetails();
-  }, [id, selectedCity?._id, selectedDate]);
+  }, [loadDetails, reconnectTick]);
+
+  useEffect(() => {
+    return subscribe(['catalog:movies_updated', 'catalog:shows_updated'], loadDetails);
+  }, [subscribe, loadDetails]);
 
   const showsByTheatre = useMemo(() => {
     const map = new Map();
@@ -95,11 +126,46 @@ export const MovieDetailsPage = () => {
     );
   }
 
+  const youtubeId = getYouTubeId(movie.trailerUrl);
+
   return (
     <div>
       <section className="hero" style={{ minHeight: 380 }}>
-        <div className="hero-backdrop" style={{ backgroundImage: `url(${movie.backdropUrl})` }} />
-        <div className="hero-gradient" />
+        {youtubeId ? (
+          <div
+            className="hero-backdrop"
+            style={{ overflow: 'hidden', pointerEvents: 'none', filter: 'brightness(0.85)' }}
+          >
+            <iframe
+              title={`${movie.title} Trailer Background`}
+              src={`https://www.youtube.com/embed/${youtubeId}?autoplay=1&mute=1&loop=1&playlist=${youtubeId}&controls=0&showinfo=0&rel=0&modestbranding=1`}
+              allow="autoplay; encrypted-media"
+              style={{
+                width: '100%',
+                height: '180%',
+                border: 0,
+                position: 'absolute',
+                top: '50%',
+                left: '50%',
+                transform: 'translate(-50%, -50%)',
+                pointerEvents: 'none',
+              }}
+            />
+          </div>
+        ) : (
+          <div className="hero-backdrop" style={{ backgroundImage: `url(${movie.backdropUrl})` }} />
+        )}
+        <div
+          className="hero-gradient"
+          style={
+            youtubeId
+              ? {
+                  background:
+                    'linear-gradient(90deg, rgba(9, 11, 16, 0.72) 0%, rgba(9, 11, 16, 0.38) 55%, rgba(9, 11, 16, 0.12) 100%), linear-gradient(180deg, rgba(9, 11, 16, 0.1) 0%, #090b10 100%)',
+                }
+              : undefined
+          }
+        />
         <div className="container" style={{ position: 'relative', zIndex: 2 }}>
           <Link to="/" className="btn btn-ghost" style={{ marginBottom: 18, paddingLeft: 0 }}>
             <ArrowLeft size={16} /> Back to Movies
@@ -107,8 +173,16 @@ export const MovieDetailsPage = () => {
 
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 28, alignItems: 'flex-end' }}>
             <img
-              src={movie.posterUrl}
+              src={
+                movie.posterUrl ||
+                'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=600&q=80'
+              }
               alt={movie.title}
+              referrerPolicy="no-referrer"
+              onError={(e) => {
+                e.currentTarget.src =
+                  'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=600&q=80';
+              }}
               style={{
                 width: 190,
                 borderRadius: 12,
@@ -158,10 +232,54 @@ export const MovieDetailsPage = () => {
                 <strong>Cast:</strong> {movie.cast?.join(', ')} • <strong>Languages:</strong>{' '}
                 {movie.languages?.join(', ')}
               </p>
+
+              {youtubeId && (
+                <div style={{ marginTop: 14 }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => setTrailerOpen(true)}
+                  >
+                    <Play size={16} fill="currentColor" /> Watch Trailer
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>
       </section>
+
+      {trailerOpen && youtubeId && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setTrailerOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Watch Trailer"
+        >
+          <div
+            className="modal-panel"
+            style={{ maxWidth: 860, padding: 16 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <h3 style={{ fontSize: '1.15rem' }}>{movie.title} — Official Trailer</h3>
+              <button type="button" className="btn btn-ghost" onClick={() => setTrailerOpen(false)}>
+                <X size={20} />
+              </button>
+            </div>
+            <div style={{ position: 'relative', paddingBottom: '56.25%', height: 0, overflow: 'hidden', borderRadius: 10 }}>
+              <iframe
+                title={`${movie.title} Official Trailer`}
+                src={`https://www.youtube.com/embed/${youtubeId}?autoplay=1&rel=0`}
+                allow="autoplay; encrypted-media; picture-in-picture"
+                allowFullScreen
+                style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', border: 0 }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="container section">
         <div className="section-header">
@@ -255,6 +373,57 @@ export const MovieDetailsPage = () => {
                 </div>
               </div>
             ))}
+          </div>
+        )}
+
+        {discoveredTheatres.length > 0 && (
+          <div style={{ marginTop: 42 }}>
+            <div className="section-header">
+              <div>
+                <h3 style={{ fontSize: '1.15rem', fontWeight: 700 }}>
+                  Other Nearby Cinemas in {selectedCity?.name} (Discovered via OpenStreetMap)
+                </h3>
+                <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                  These local theatres are not yet registered with IMovies for online seat booking.
+                </p>
+              </div>
+              <div className="filter-bar">
+                {[5, 10, 25, 50, 100].map((km) => (
+                  <button
+                    key={km}
+                    type="button"
+                    className={`pill ${nearbyRadiusKm === km ? 'active' : ''}`}
+                    onClick={() => setNearbyRadiusKm(km)}
+                  >
+                    {km} km
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="theatre-grid">
+              {discoveredTheatres.slice(0, 6).map((t) => (
+                <div key={t._id} className="theatre-card">
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+                      <span className="tag">Discovered (OSM)</span>
+                      <span className="tag tag-distance">{t.distanceKm} km away</span>
+                    </div>
+                    <h4 style={{ fontSize: '1.02rem', marginBottom: 4 }}>{t.name}</h4>
+                    <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>{t.address}</p>
+                  </div>
+                  <a
+                    href={`https://www.google.com/maps/dir/?api=1&destination=${t.location.coordinates[1]},${t.location.coordinates[0]}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn btn-secondary"
+                    style={{ width: '100%' }}
+                  >
+                    <ExternalLink size={15} /> Get Directions
+                  </a>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>

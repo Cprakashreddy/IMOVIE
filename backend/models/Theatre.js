@@ -18,6 +18,49 @@ const theatreSchema = new mongoose.Schema(
       required: [true, 'Theatre address is required'],
       trim: true,
     },
+    district: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    cityName: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    state: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    pinCode: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    phone: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    website: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    venueType: {
+      type: String,
+      enum: ['Multiplex', 'Single Screen', 'Local Cinema'],
+      default: 'Multiplex',
+    },
+    source: {
+      type: String,
+      enum: ['imovies', 'openstreetmap'],
+      default: 'imovies',
+    },
+    osmId: {
+      type: String,
+    },
     location: {
       type: {
         type: String,

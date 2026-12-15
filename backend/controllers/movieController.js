@@ -37,12 +37,26 @@ export const getMovies = async (req, res, next) => {
       ];
     }
 
-    const movies = await Movie.find(filter)
+    let movies = await Movie.find(filter)
       .populate('cityIds', 'name slug')
       .sort({ status: 1, rating: -1, releaseDate: 1 });
 
+    // If a newly resolved PIN-code/Nominatim city has no city-specific now_showing/trending movies yet,
+    // fall back to showing active now_showing/trending movies so the catalog is never empty.
+    let showingAllIndiaFallback = false;
+    const hasActiveInCity = movies.some((m) => m.status !== 'upcoming');
+    if (cityId && !hasActiveInCity && status !== 'upcoming') {
+      const fallbackFilter = { ...filter };
+      delete fallbackFilter.$or;
+      movies = await Movie.find(fallbackFilter)
+        .populate('cityIds', 'name slug')
+        .sort({ status: 1, rating: -1, releaseDate: 1 });
+      showingAllIndiaFallback = true;
+    }
+
     res.status(200).json({
       success: true,
+      showingAllIndiaFallback,
       count: movies.length,
       movies,
     });

@@ -20,7 +20,7 @@ export const PaymentSuccessPage = () => {
         <CheckCircle2 size={54} style={{ color: 'var(--accent-emerald)', margin: '0 auto 14px' }} />
         <h1 style={{ fontSize: '1.8rem', marginBottom: 8 }}>Booking Confirmed!</h1>
         <p style={{ color: 'var(--text-secondary)', marginBottom: 20 }}>
-          Your Razorpay payment was verified and your seats are confirmed.
+          Your UPI payment was verified and your seats are confirmed.
         </p>
 
         {booking && (

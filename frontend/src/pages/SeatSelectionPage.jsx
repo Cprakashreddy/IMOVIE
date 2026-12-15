@@ -1,13 +1,15 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { ArrowLeft, Lock, Armchair } from 'lucide-react';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { useSocket } from '../context/SocketContext';
 
 export const SeatSelectionPage = () => {
   const { showId } = useParams();
   const navigate = useNavigate();
   const { isAuthenticated } = useAuth();
+  const { joinShowRoom, subscribe, reconnectTick } = useSocket();
 
   const [show, setShow] = useState(null);
   const [selectedSeats, setSelectedSeats] = useState([]);
@@ -15,21 +17,47 @@ export const SeatSelectionPage = () => {
   const [locking, setLocking] = useState(false);
   const [error, setError] = useState(null);
 
-  useEffect(() => {
-    const fetchShow = async () => {
-      try {
-        setLoading(true);
-        setError(null);
-        const { data } = await api.get(`/shows/${showId}`);
-        setShow(data.show);
-      } catch (err) {
-        setError(err.friendlyMessage || 'Failed to load show seat layout.');
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchShow();
+  const fetchShow = useCallback(async () => {
+    try {
+      setLoading(true);
+      setError(null);
+      const { data } = await api.get(`/shows/${showId}`);
+      setShow(data.show);
+    } catch (err) {
+      setError(err.friendlyMessage || 'Failed to load show seat layout.');
+    } finally {
+      setLoading(false);
+    }
   }, [showId]);
+
+  useEffect(() => {
+    fetchShow();
+  }, [fetchShow, reconnectTick]);
+
+  useEffect(() => {
+    const leave = joinShowRoom(showId);
+    const unsub = subscribe('show:seats_updated', (payload) => {
+      if (payload?.showId !== showId) return;
+      setShow((prev) =>
+        prev
+          ? {
+              ...prev,
+              bookedSeats: payload.bookedSeats || [],
+              lockedSeats: payload.lockedSeats || [],
+            }
+          : prev
+      );
+      const unavailable = new Set([
+        ...(payload.bookedSeats || []),
+        ...(payload.lockedSeats || []).map((l) => l.seatNumber),
+      ]);
+      setSelectedSeats((prev) => prev.filter((s) => !unavailable.has(s)));
+    });
+    return () => {
+      leave();
+      unsub();
+    };
+  }, [showId, joinShowRoom, subscribe]);
 
   const bookedSet = useMemo(() => new Set(show?.bookedSeats || []), [show]);
   const lockedSet = useMemo(

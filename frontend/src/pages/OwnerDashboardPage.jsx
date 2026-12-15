@@ -2,9 +2,11 @@ import { useState, useEffect, useCallback } from 'react';
 import { Building2, Send, CheckCircle2, Clock, XCircle } from 'lucide-react';
 import api from '../services/api';
 import { useLocation } from '../context/LocationContext';
+import { useSocket } from '../context/SocketContext';
 
 export const OwnerDashboardPage = () => {
   const { cities } = useLocation();
+  const { subscribe, reconnectTick } = useSocket();
   const [requests, setRequests] = useState([]);
   const [approvedTheatres, setApprovedTheatres] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -37,7 +39,11 @@ export const OwnerDashboardPage = () => {
 
   useEffect(() => {
     loadDashboard();
-  }, [loadDashboard]);
+  }, [loadDashboard, reconnectTick]);
+
+  useEffect(() => {
+    return subscribe('owner:request_updated', loadDashboard);
+  }, [subscribe, loadDashboard]);
 
   const handleSubmitRequest = async (e) => {
     e.preventDefault();

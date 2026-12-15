@@ -1,17 +1,17 @@
 import { Router } from 'express';
 import {
-  createOrder,
-  verifyPayment,
-  confirmUpiPayment,
-  reportPaymentFailure,
+  createUpiOrder,
+  submitUpiUtr,
+  confirmDirectUpiPayment,
+  cancelPendingPayment,
 } from '../controllers/paymentController.js';
 import { protect } from '../middleware/authMiddleware.js';
 
 const router = Router();
 
-router.post('/create-order', protect, createOrder);
-router.post('/verify', protect, verifyPayment);
-router.post('/confirm-upi', protect, confirmUpiPayment);
-router.post('/failure', protect, reportPaymentFailure);
+router.post('/create-order', protect, createUpiOrder);
+router.post('/submit-utr', protect, submitUpiUtr);
+router.post('/confirm-upi', protect, confirmDirectUpiPayment);
+router.post('/cancel', protect, cancelPendingPayment);
 
 export default router;

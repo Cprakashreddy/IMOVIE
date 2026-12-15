@@ -845,3 +845,93 @@ input, select, textarea {
   transform: translateY(-1px);
 }
 
+/* BookMyShow-style Wide Banner Carousel */
+.banner-carousel-section {
+  position: relative;
+  padding: 18px 0 22px;
+  overflow: hidden;
+  background: var(--bg-primary);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.banner-carousel-viewport {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+}
+
+.banner-carousel-track {
+  display: flex;
+  gap: 16px;
+  transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+  padding: 0 5vw;
+}
+
+.banner-slide {
+  flex: 0 0 90vw;
+  max-width: 1120px;
+  height: clamp(190px, 28vw, 330px);
+  border-radius: 16px;
+  overflow: hidden;
+  position: relative;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  display: block;
+}
+
+.banner-slide img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.banner-arrow {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 5;
+  width: 38px;
+  height: 48px;
+  border-radius: 8px;
+  background: rgba(9, 11, 16, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: var(--transition);
+}
+
+.banner-arrow:hover {
+  background: rgba(229, 9, 20, 0.85);
+}
+
+.banner-arrow.left {
+  left: 14px;
+}
+
+.banner-arrow.right {
+  right: 14px;
+}
+
+.banner-dots {
+  display: flex;
+  justify-content: center;
+  gap: 7px;
+  margin-top: 12px;
+}
+
+.banner-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.25);
+  transition: width 0.25s ease, background 0.25s ease;
+}
+
+.banner-dot.active {
+  width: 22px;
+  background: var(--accent-crimson);
+}
+

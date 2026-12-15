@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import api from '../services/api';
+import { useSocket } from './SocketContext';
 
 const LocationContext = createContext(null);
 
@@ -24,32 +25,39 @@ export const LocationProvider = ({ children }) => {
   const [gpsError, setGpsError] = useState(null);
   const [isCityModalOpen, setIsCityModalOpen] = useState(false);
 
-  useEffect(() => {
-    const loadCities = async () => {
-      try {
-        setCitiesLoading(true);
-        const { data } = await api.get('/cities');
-        setCities(data.cities || []);
+  const { subscribe, reconnectTick } = useSocket();
 
-        setSelectedCityState((prev) => {
-          if (prev && data.cities?.some((c) => c._id === prev._id)) {
-            return prev;
-          }
-          const defaultCity =
-            data.cities?.find((c) => c.slug === 'hyderabad') || data.cities?.[0] || null;
-          if (defaultCity) {
-            localStorage.setItem(STORAGE_KEY_CITY, JSON.stringify(defaultCity));
-          }
-          return defaultCity;
-        });
-      } catch (err) {
-        setCitiesError(err.friendlyMessage || 'Failed to load cities');
-      } finally {
-        setCitiesLoading(false);
-      }
-    };
-    loadCities();
+  const loadCities = useCallback(async () => {
+    try {
+      setCitiesLoading(true);
+      const { data } = await api.get('/cities');
+      setCities(data.cities || []);
+
+      setSelectedCityState((prev) => {
+        if (prev && data.cities?.some((c) => c._id === prev._id)) {
+          return prev;
+        }
+        const defaultCity =
+          data.cities?.find((c) => c.slug === 'hyderabad') || data.cities?.[0] || null;
+        if (defaultCity) {
+          localStorage.setItem(STORAGE_KEY_CITY, JSON.stringify(defaultCity));
+        }
+        return defaultCity;
+      });
+    } catch (err) {
+      setCitiesError(err.friendlyMessage || 'Failed to load cities');
+    } finally {
+      setCitiesLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    loadCities();
+  }, [loadCities, reconnectTick]);
+
+  useEffect(() => {
+    return subscribe('catalog:cities_updated', loadCities);
+  }, [subscribe, loadCities]);
 
   const selectCity = useCallback((city) => {
     setSelectedCityState(city);
@@ -67,6 +75,23 @@ export const LocationProvider = ({ children }) => {
     setGpsError(null);
   }, []);
 
+  const selectIndiaSuggestion = useCallback(
+    async (suggestion) => {
+      try {
+        const { data } = await api.post('/cities/resolve', suggestion);
+        if (data.city) {
+          selectCity(data.city);
+          setCities((prev) =>
+            prev.some((c) => c._id === data.city._id) ? prev : [data.city, ...prev]
+          );
+        }
+      } catch (err) {
+        setCitiesError(err.friendlyMessage || 'Could not select location.');
+      }
+    },
+    [selectCity]
+  );
+
   const detectLocation = useCallback(() => {
     if (!navigator.geolocation) {
       setGpsStatus('error');
@@ -78,26 +103,40 @@ export const LocationProvider = ({ children }) => {
     setGpsError(null);
 
     navigator.geolocation.getCurrentPosition(
-      (position) => {
+      async (position) => {
         const coords = {
           latitude: position.coords.latitude,
           longitude: position.coords.longitude,
         };
         setUserCoords(coords);
         setGpsStatus('granted');
+
+        try {
+          const { data } = await api.get('/cities/reverse', {
+            params: { latitude: coords.latitude, longitude: coords.longitude },
+          });
+          if (data.city) {
+            selectCity(data.city);
+            setCities((prev) =>
+              prev.some((c) => c._id === data.city._id) ? prev : [data.city, ...prev]
+            );
+          }
+        } catch {
+          // Keep GPS coords even if reverse geocoding fails
+        }
       },
       (err) => {
         if (err.code === err.PERMISSION_DENIED) {
           setGpsStatus('denied');
-          setGpsError('Location permission denied. You can still browse theatres by selecting a city.');
+          setGpsError('Location permission denied. You can search any Indian city, district, or PIN code manually.');
         } else {
           setGpsStatus('error');
-          setGpsError('Unable to detect your location. Please try again or select a city.');
+          setGpsError('Unable to detect your location. Please try again or search manually.');
         }
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
     );
-  }, []);
+  }, [selectCity]);
 
   return (
     <LocationContext.Provider
@@ -107,6 +146,7 @@ export const LocationProvider = ({ children }) => {
         citiesError,
         selectedCity,
         selectCity,
+        selectIndiaSuggestion,
         userCoords,
         gpsStatus,
         gpsError,

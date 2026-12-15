@@ -3,17 +3,19 @@ import mongoose from 'mongoose';
 import Show from '../models/Show.js';
 import Screen from '../models/Screen.js';
 import Booking from '../models/Booking.js';
+import Payment from '../models/Payment.js';
 import User from '../models/User.js';
 import { createQrToken, generateTicketPdfBuffer } from './ticketService.js';
 import { sendBookingConfirmationEmail } from './emailService.js';
 
 const getLockDurationMs = () => {
-  const mins = Number(process.env.SEAT_LOCK_MINUTES) || 5;
+  const mins = Number(process.env.SEAT_LOCK_MINUTES) || 10;
   return Math.max(1, mins) * 60 * 1000;
 };
 
 /**
- * Releases expired seat locks in MongoDB and marks expired PENDING bookings as EXPIRED.
+ * Releases expired seat locks in MongoDB and marks expired PENDING bookings/payments as EXPIRED.
+ * Does NOT expire bookings that are already UNDER_VERIFICATION.
  */
 export const releaseExpiredLocks = async (showId = null) => {
   const now = new Date();
@@ -39,12 +41,18 @@ export const releaseExpiredLocks = async (showId = null) => {
     bookingFilter.showId = showId;
   }
 
-  await Booking.updateMany(bookingFilter, {
-    $set: {
-      bookingStatus: 'EXPIRED',
-      paymentStatus: 'FAILED',
-    },
-  });
+  const expiredBookings = await Booking.find(bookingFilter).select('_id');
+  if (expiredBookings.length > 0) {
+    const expiredIds = expiredBookings.map((b) => b._id);
+    await Booking.updateMany(
+      { _id: { $in: expiredIds } },
+      { $set: { bookingStatus: 'EXPIRED', paymentStatus: 'EXPIRED' } }
+    );
+    await Payment.updateMany(
+      { bookingId: { $in: expiredIds }, status: 'PENDING' },
+      { $set: { status: 'EXPIRED' } }
+    );
+  }
 };
 
 /**
@@ -207,16 +215,27 @@ export const lockSeatsAndCreateBooking = async ({ showId, userId, seatNumbers })
 export const confirmBookingAndBookSeats = async (booking) => {
   const seatNumbers = booking.seats.map((s) => s.seatNumber);
 
-  await Show.updateOne(
-    { _id: booking.showId },
+  // Atomically ensure none of the seats were booked by another user while awaiting verification
+  const updatedShow = await Show.findOneAndUpdate(
+    {
+      _id: booking.showId,
+      bookedSeats: { $nin: seatNumbers },
+    },
     {
       $addToSet: { bookedSeats: { $each: seatNumbers } },
       $pull: { lockedSeats: { bookingId: booking._id } },
-    }
+    },
+    { new: true }
   );
 
+  if (!updatedShow) {
+    const err = new Error('One or more seats were already booked by another customer.');
+    err.statusCode = 409;
+    throw err;
+  }
+
   booking.bookingStatus = 'CONFIRMED';
-  booking.paymentStatus = 'PAID';
+  booking.paymentStatus = 'VERIFIED';
   if (!booking.qrToken) {
     booking.qrToken = createQrToken(booking._id);
   }

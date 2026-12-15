@@ -1,29 +1,36 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { Ticket, Film, ArrowRight } from 'lucide-react';
 import api from '../services/api';
 import { useLocation } from '../context/LocationContext';
+import { useSocket } from '../context/SocketContext';
 
 export const BookingsPage = () => {
   const { selectedCity } = useLocation();
+  const { subscribe, reconnectTick } = useSocket();
   const [bookings, setBookings] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  useEffect(() => {
-    const loadBookings = async () => {
-      try {
-        setLoading(true);
-        const { data } = await api.get('/bookings/my');
-        setBookings(data.bookings || []);
-      } catch (err) {
-        setError(err.friendlyMessage || 'Failed to load bookings.');
-      } finally {
-        setLoading(false);
-      }
-    };
-    loadBookings();
+  const loadBookings = useCallback(async () => {
+    try {
+      setLoading(true);
+      const { data } = await api.get('/bookings/my');
+      setBookings(data.bookings || []);
+    } catch (err) {
+      setError(err.friendlyMessage || 'Failed to load bookings.');
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    loadBookings();
+  }, [loadBookings, reconnectTick]);
+
+  useEffect(() => {
+    return subscribe(['booking:updated', 'payment:updated'], loadBookings);
+  }, [subscribe, loadBookings]);
 
   return (
     <div className="container section" style={{ maxWidth: 920 }}>

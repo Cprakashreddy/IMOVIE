@@ -8,6 +8,8 @@ import {
   createAdminCity,
   toggleAdminCity,
   createAdminTheatre,
+  updateAdminTheatre,
+  deleteAdminTheatre,
   getTheatreScreens,
   addTheatreScreen,
   getAdminShows,
@@ -17,6 +19,9 @@ import {
   getAdminTheatreRequests,
   approveTheatreRequest,
   rejectTheatreRequest,
+  getAdminPayments,
+  verifyAdminPayment,
+  rejectAdminPayment,
 } from '../controllers/adminController.js';
 
 const router = Router();
@@ -33,6 +38,8 @@ router.post('/cities', createAdminCity);
 router.patch('/cities/:id/toggle', toggleAdminCity);
 
 router.post('/theatres', createAdminTheatre);
+router.put('/theatres/:id', updateAdminTheatre);
+router.delete('/theatres/:id', deleteAdminTheatre);
 router.get('/theatres/:id/screens', getTheatreScreens);
 router.post('/theatres/:id/screens', addTheatreScreen);
 
@@ -45,5 +52,9 @@ router.post('/tickets/verify', verifyAdminTicket);
 router.get('/theatre-requests', getAdminTheatreRequests);
 router.post('/theatre-requests/:id/approve', approveTheatreRequest);
 router.post('/theatre-requests/:id/reject', rejectTheatreRequest);
+
+router.get('/payments', getAdminPayments);
+router.post('/payments/:id/verify', verifyAdminPayment);
+router.post('/payments/:id/reject', rejectAdminPayment);
 
 export default router;

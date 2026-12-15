@@ -12,12 +12,11 @@ export const BookingSummaryPage = () => {
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [loading, setLoading] = useState(true);
   const [paying, setPaying] = useState(false);
-  const [confirming, setConfirming] = useState(false);
+  const [submittingUtr, setSubmittingUtr] = useState(false);
   const [error, setError] = useState(null);
 
   const [qrModalOpen, setQrModalOpen] = useState(false);
-  const [activeOrderId, setActiveOrderId] = useState(null);
-  const [utrNumber, setUtrNumber] = useState('');
+  const [paymentRef, setPaymentRef] = useState(null);
 
   useEffect(() => {
     const fetchBooking = async () => {
@@ -25,6 +24,9 @@ export const BookingSummaryPage = () => {
         setLoading(true);
         const { data } = await api.get(`/bookings/${bookingId}`);
         setBooking(data.booking);
+        if (data.payment?.paymentReference) {
+          setPaymentRef(data.payment.paymentReference);
+        }
         if (data.booking?.lockExpiresAt) {
           const diff = Math.max(
             0,
@@ -55,7 +57,7 @@ export const BookingSummaryPage = () => {
 
     try {
       const { data } = await api.post('/payments/create-order', { bookingId });
-      setActiveOrderId(data.order.id);
+      setPaymentRef(data.payment.paymentReference);
       setQrModalOpen(true);
     } catch (err) {
       setError(err.friendlyMessage || 'Unable to initiate UPI payment.');
@@ -64,32 +66,29 @@ export const BookingSummaryPage = () => {
     }
   };
 
-  const handleConfirmUpiPayment = async (e) => {
-    e.preventDefault();
+  const handleConfirmPayment = async () => {
     setError(null);
-    setConfirming(true);
+    setSubmittingUtr(true);
 
     try {
       await api.post('/payments/confirm-upi', {
         bookingId,
-        orderId: activeOrderId,
-        utrNumber: utrNumber.trim() || undefined,
+        paymentReference: paymentRef,
       });
       setQrModalOpen(false);
       navigate(`/payment/success/${bookingId}`, { replace: true });
     } catch (err) {
-      setError(err.friendlyMessage || 'Could not confirm UPI payment.');
+      setError(err.friendlyMessage || 'Could not confirm payment. Please try again.');
     } finally {
-      setConfirming(false);
+      setSubmittingUtr(false);
     }
   };
 
   const handleCancelPayment = async () => {
     try {
-      await api.post('/payments/failure', {
+      await api.post('/payments/cancel', {
         bookingId,
-        razorpay_order_id: activeOrderId,
-        reason: 'UPI payment cancelled by user.',
+        reason: 'Cancelled by user before UTR submission.',
       });
     } catch {
       // ignore
@@ -134,13 +133,25 @@ export const BookingSummaryPage = () => {
         <span>Booking Summary</span>
       </h1>
 
-      {booking.bookingStatus === 'PENDING' && (
+      {booking.bookingStatus === 'PENDING' && booking.paymentStatus === 'PENDING' && (
         <div className={`alert ${secondsLeft > 0 ? 'alert-info' : 'alert-error'}`}>
           <Clock size={18} />
           <span>
             {secondsLeft > 0
-              ? `Seats locked for ${mins}:${secs}. Complete payment before the timer expires.`
+              ? `Seats locked for ${mins}:${secs}. Scan the UPI QR and submit your UTR before the timer expires.`
               : 'Your seat lock has expired. Please select seats again.'}
+          </span>
+        </div>
+      )}
+
+      {booking.paymentStatus === 'UNDER_VERIFICATION' && (
+        <div className="alert alert-info">
+          <Clock size={18} />
+          <span>
+            Your UTR has been submitted and is <strong>Under Admin Verification</strong>.{' '}
+            <Link to={`/bookings/${bookingId}`} style={{ textDecoration: 'underline', fontWeight: 700 }}>
+              View Booking Status
+            </Link>
           </span>
         </div>
       )}
@@ -160,7 +171,7 @@ export const BookingSummaryPage = () => {
             </p>
           </div>
 
-          <span className="tag tag-demo">{booking.bookingStatus}</span>
+          <span className="tag tag-demo">{booking.paymentStatus}</span>
         </div>
 
         <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 14 }}>
@@ -202,10 +213,13 @@ export const BookingSummaryPage = () => {
 
         <div className="alert alert-info" style={{ marginBottom: 0 }}>
           <ShieldCheck size={16} />
-          <span>Scan & Pay using PhonePe / any UPI app. Prices are locked and verified server-side.</span>
+          <span>
+            Pay via PhonePe / UPI QR and submit your UTR number. Tickets are issued after Admin
+            verifies the received transaction.
+          </span>
         </div>
 
-        {booking.bookingStatus === 'PENDING' && secondsLeft > 0 ? (
+        {booking.bookingStatus === 'PENDING' && booking.paymentStatus === 'PENDING' && secondsLeft > 0 ? (
           <button
             type="button"
             className="btn btn-primary"
@@ -216,6 +230,10 @@ export const BookingSummaryPage = () => {
             <QrCode size={18} />
             {paying ? 'Generating Payment QR...' : `Pay ₹${booking.totalAmount} via UPI QR`}
           </button>
+        ) : booking.paymentStatus === 'UNDER_VERIFICATION' ? (
+          <Link to={`/bookings/${bookingId}`} className="btn btn-primary" style={{ width: '100%' }}>
+            View Verification Status
+          </Link>
         ) : (
           <Link to={`/shows/${booking.showId?._id}/seats`} className="btn btn-secondary">
             Select Seats Again
@@ -235,7 +253,7 @@ export const BookingSummaryPage = () => {
             </div>
 
             <p style={{ color: 'var(--text-secondary)', fontSize: '0.86rem', marginBottom: 14 }}>
-              Scan this PhonePe / UPI QR code using any UPI app (PhonePe, GPay, Paytm).
+              Scan this PhonePe QR code and pay <strong>exact ₹{booking.totalAmount}</strong>.
               <br />
               Time remaining: <strong>{mins}:{secs}</strong>
             </p>
@@ -253,46 +271,33 @@ export const BookingSummaryPage = () => {
               <img
                 src={upiQrImage}
                 alt="PhonePe UPI QR Code"
-                style={{ width: 250, height: 250, objectFit: 'contain', borderRadius: 8 }}
+                style={{ width: 240, height: 240, objectFit: 'contain', borderRadius: 8 }}
               />
             </div>
 
             <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: 14 }}>
-              Order: <strong>{activeOrderId}</strong> • Ref: <strong>{booking.bookingReference}</strong>
+              Payment Ref: <strong>{paymentRef}</strong> • Booking: <strong>{booking.bookingReference}</strong>
             </div>
 
-            <form onSubmit={handleConfirmUpiPayment}>
-              <div className="form-group" style={{ textAlign: 'left' }}>
-                <label className="form-label" htmlFor="upi-utr">
-                  UPI Reference / UTR Number (Optional)
-                </label>
-                <input
-                  id="upi-utr"
-                  className="form-input"
-                  type="text"
-                  placeholder="e.g. 434812904512"
-                  value={utrNumber}
-                  onChange={(e) => setUtrNumber(e.target.value)}
-                />
-              </div>
+            {error && <div className="alert alert-error" style={{ textAlign: 'left' }}>{error}</div>}
 
-              <button
-                type="submit"
-                className="btn btn-primary"
-                style={{ width: '100%', marginBottom: 10 }}
-                disabled={confirming}
-              >
-                <CheckCircle2 size={17} />
-                {confirming ? 'Confirming Booking...' : 'I Have Completed Payment'}
-              </button>
-            </form>
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ width: '100%', marginBottom: 10 }}
+              onClick={handleConfirmPayment}
+              disabled={submittingUtr}
+            >
+              <CheckCircle2 size={17} />
+              {submittingUtr ? 'Confirming Booking...' : 'I Have Completed Payment'}
+            </button>
 
             <button
               type="button"
               className="btn btn-ghost"
               style={{ width: '100%', color: '#ff8a90' }}
               onClick={handleCancelPayment}
-              disabled={confirming}
+              disabled={submittingUtr}
             >
               Cancel Payment & Release Seats
             </button>

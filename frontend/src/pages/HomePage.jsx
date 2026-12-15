@@ -1,8 +1,9 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Flame, Calendar, MapPin, Star, Sparkles, Filter } from 'lucide-react';
+import { Flame, Calendar, Filter, ChevronLeft, ChevronRight } from 'lucide-react';
 import api from '../services/api';
 import { useLocation } from '../context/LocationContext';
+import { useSocket } from '../context/SocketContext';
 import { MovieCard } from '../components/MovieCard';
 
 const GENRES = ['All', 'Action', 'Sci-Fi', 'Thriller', 'Drama', 'Crime', 'Romance', 'History'];
@@ -10,36 +11,43 @@ const LANGUAGES = ['All', 'Telugu', 'Hindi', 'English', 'Tamil', 'Kannada', 'Mal
 
 export const HomePage = () => {
   const { selectedCity, setIsCityModalOpen } = useLocation();
+  const { subscribe, reconnectTick } = useSocket();
   const [searchParams, setSearchParams] = useSearchParams();
   const searchQuery = searchParams.get('search') || '';
 
   const [genre, setGenre] = useState('All');
   const [language, setLanguage] = useState('All');
   const [movies, setMovies] = useState([]);
+  const [slideIdx, setSlideIdx] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  useEffect(() => {
-    const fetchMovies = async () => {
-      try {
-        setLoading(true);
-        setError(null);
-        const params = {};
-        if (selectedCity?._id) params.cityId = selectedCity._id;
-        if (genre !== 'All') params.genre = genre;
-        if (language !== 'All') params.language = language;
-        if (searchQuery.trim()) params.search = searchQuery.trim();
+  const fetchMovies = useCallback(async () => {
+    try {
+      setLoading(true);
+      setError(null);
+      const params = {};
+      if (selectedCity?._id) params.cityId = selectedCity._id;
+      if (genre !== 'All') params.genre = genre;
+      if (language !== 'All') params.language = language;
+      if (searchQuery.trim()) params.search = searchQuery.trim();
 
-        const { data } = await api.get('/movies', { params });
-        setMovies(data.movies || []);
-      } catch (err) {
-        setError(err.friendlyMessage || 'Failed to load movies.');
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchMovies();
+      const { data } = await api.get('/movies', { params });
+      setMovies(data.movies || []);
+    } catch (err) {
+      setError(err.friendlyMessage || 'Failed to load movies.');
+    } finally {
+      setLoading(false);
+    }
   }, [selectedCity?._id, genre, language, searchQuery]);
+
+  useEffect(() => {
+    fetchMovies();
+  }, [fetchMovies, reconnectTick]);
+
+  useEffect(() => {
+    return subscribe(['catalog:movies_updated', 'catalog:shows_updated'], fetchMovies);
+  }, [subscribe, fetchMovies]);
 
   const trendingMovies = useMemo(
     () => movies.filter((m) => m.status === 'trending' || m.status === 'now_showing'),
@@ -50,46 +58,90 @@ export const HomePage = () => {
     [movies]
   );
 
-  const featured = trendingMovies[0] || movies[0];
+  useEffect(() => {
+    if (movies.length <= 1) return undefined;
+    const timer = setInterval(() => {
+      setSlideIdx((prev) => (prev + 1) % movies.length);
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [movies.length]);
+
+  useEffect(() => {
+    if (slideIdx >= movies.length) setSlideIdx(0);
+  }, [movies.length, slideIdx]);
 
   return (
     <div>
-      {/* Hero Banner */}
-      {featured && (
-        <section className="hero">
-          <div
-            className="hero-backdrop"
-            style={{ backgroundImage: `url(${featured.backdropUrl})` }}
-          />
-          <div className="hero-gradient" />
-          <div className="container hero-content">
-            <div className="hero-eyebrow">
-              <Sparkles size={14} />
-              <span>
-                Featured in {selectedCity ? selectedCity.name : 'India'}
-              </span>
-            </div>
-            <h1 className="hero-title">{featured.title}</h1>
-            <div className="hero-meta">
-              {featured.rating > 0 && (
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--accent-gold)', fontWeight: 700 }}>
-                  <Star size={16} fill="currentColor" /> {featured.rating.toFixed(1)}/10
-                </span>
-              )}
-              <span>{featured.genres?.join(' • ')}</span>
-              <span>{featured.languages?.join(', ')}</span>
-              <span className="tag">{featured.certificate}</span>
-            </div>
-            <p className="hero-desc">{featured.description}</p>
-            <div className="hero-actions">
-              <Link to={`/movies/${featured._id}`} className="btn btn-primary">
-                View Showtimes & Details
-              </Link>
-              <Link to="/theatres" className="btn btn-secondary">
-                <MapPin size={16} /> Nearby Theatres
-              </Link>
+      {/* Wide Horizontal Banner Carousel */}
+      {movies.length > 0 && (
+        <section className="banner-carousel-section" aria-label="Featured Movie Banners">
+          <div className="banner-carousel-viewport">
+            {movies.length > 1 && (
+              <>
+                <button
+                  type="button"
+                  className="banner-arrow left"
+                  onClick={() => setSlideIdx((prev) => (prev - 1 + movies.length) % movies.length)}
+                  aria-label="Previous banner"
+                >
+                  <ChevronLeft size={20} />
+                </button>
+                <button
+                  type="button"
+                  className="banner-arrow right"
+                  onClick={() => setSlideIdx((prev) => (prev + 1) % movies.length)}
+                  aria-label="Next banner"
+                >
+                  <ChevronRight size={20} />
+                </button>
+              </>
+            )}
+
+            <div
+              className="banner-carousel-track"
+              style={{
+                transform: `translateX(calc(-${slideIdx} * (min(90vw, 1120px) + 16px)))`,
+              }}
+            >
+              {movies.map((movie) => (
+                <Link
+                  key={movie._id}
+                  to={`/movies/${movie._id}`}
+                  className="banner-slide"
+                  title={movie.title}
+                >
+                  <img
+                    src={
+                      movie.backdropUrl ||
+                      movie.posterUrl ||
+                      'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=1400&q=80'
+                    }
+                    alt={movie.title}
+                    referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      e.currentTarget.src =
+                        movie.posterUrl ||
+                        'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=1400&q=80';
+                    }}
+                  />
+                </Link>
+              ))}
             </div>
           </div>
+
+          {movies.length > 1 && (
+            <div className="banner-dots">
+              {movies.map((m, idx) => (
+                <button
+                  key={m._id}
+                  type="button"
+                  className={`banner-dot ${idx === slideIdx ? 'active' : ''}`}
+                  onClick={() => setSlideIdx(idx)}
+                  aria-label={`Go to ${m.title}`}
+                />
+              ))}
+            </div>
+          )}
         </section>
       )}
 

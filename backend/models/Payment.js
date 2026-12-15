@@ -1,14 +1,5 @@
 import mongoose from 'mongoose';
 
-const webhookEventSchema = new mongoose.Schema(
-  {
-    eventId: { type: String, required: true },
-    event: { type: String, required: true },
-    receivedAt: { type: Date, default: Date.now },
-  },
-  { _id: false }
-);
-
 const paymentSchema = new mongoose.Schema(
   {
     bookingId: {
@@ -23,25 +14,17 @@ const paymentSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
-    razorpayOrderId: {
+    paymentReference: {
       type: String,
       required: true,
       unique: true,
       index: true,
     },
-    razorpayPaymentId: {
+    utrNumber: {
       type: String,
-      default: null,
-      index: { unique: true, sparse: true },
-    },
-    razorpaySignature: {
-      type: String,
-      default: null,
-    },
-    amountInPaise: {
-      type: Number,
-      required: true,
-      min: 100,
+      trim: true,
+      uppercase: true,
+      // Do NOT set default: null — partialFilterExpression only indexes string values
     },
     amountInInr: {
       type: Number,
@@ -52,26 +35,52 @@ const paymentSchema = new mongoose.Schema(
       type: String,
       default: 'INR',
     },
+    paymentMethod: {
+      type: String,
+      default: 'UPI_QR',
+    },
     status: {
       type: String,
-      enum: ['CREATED', 'CAPTURED', 'FAILED', 'REFUNDED'],
-      default: 'CREATED',
+      enum: ['PENDING', 'UNDER_VERIFICATION', 'VERIFIED', 'REJECTED', 'EXPIRED'],
+      default: 'PENDING',
       index: true,
     },
-    failureReason: {
+    submittedAt: {
+      type: Date,
+      default: null,
+    },
+    verifiedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    verifiedAt: {
+      type: Date,
+      default: null,
+    },
+    rejectionReason: {
       type: String,
       default: null,
+    },
+    isLateConflict: {
+      type: Boolean,
+      default: false,
     },
     refundId: {
       type: String,
       default: null,
     },
-    webhookEvents: {
-      type: [webhookEventSchema],
-      default: [],
-    },
   },
   { timestamps: true }
+);
+
+// Prevent duplicate UTR submissions while allowing multiple PENDING payments without a UTR
+paymentSchema.index(
+  { utrNumber: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { utrNumber: { $type: 'string' } },
+  }
 );
 
 const Payment = mongoose.model('Payment', paymentSchema);

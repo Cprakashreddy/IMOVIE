@@ -1,10 +1,12 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { ArrowLeft, Ticket, XCircle, Download, QrCode } from 'lucide-react';
 import api from '../services/api';
+import { useSocket } from '../context/SocketContext';
 
 export const BookingDetailsPage = () => {
   const { id } = useParams();
+  const { subscribe, reconnectTick } = useSocket();
   const [booking, setBooking] = useState(null);
   const [payment, setPayment] = useState(null);
   const [ticketQr, setTicketQr] = useState(null);
@@ -14,26 +16,40 @@ export const BookingDetailsPage = () => {
   const [error, setError] = useState(null);
   const [successMsg, setSuccessMsg] = useState(null);
 
-  useEffect(() => {
-    const load = async () => {
-      try {
-        setLoading(true);
-        const { data } = await api.get(`/bookings/${id}`);
-        setBooking(data.booking);
-        setPayment(data.payment);
+  const load = useCallback(async () => {
+    try {
+      setLoading(true);
+      const { data } = await api.get(`/bookings/${id}`);
+      setBooking(data.booking);
+      setPayment(data.payment);
 
-        if (data.booking?.bookingStatus === 'CONFIRMED' && data.booking?.paymentStatus === 'PAID') {
-          const qrRes = await api.get(`/bookings/${id}/ticket/qr`);
-          setTicketQr(qrRes.data);
-        }
-      } catch (err) {
-        setError(err.friendlyMessage || 'Failed to load booking details.');
-      } finally {
-        setLoading(false);
+      if (
+        data.booking?.bookingStatus === 'CONFIRMED' &&
+        ['VERIFIED', 'PAID'].includes(data.booking?.paymentStatus)
+      ) {
+        const qrRes = await api.get(`/bookings/${id}/ticket/qr`);
+        setTicketQr(qrRes.data);
+      } else {
+        setTicketQr(null);
       }
-    };
-    load();
+    } catch (err) {
+      setError(err.friendlyMessage || 'Failed to load booking details.');
+    } finally {
+      setLoading(false);
+    }
   }, [id]);
+
+  useEffect(() => {
+    load();
+  }, [load, reconnectTick]);
+
+  useEffect(() => {
+    return subscribe(['booking:updated', 'payment:updated'], (payload) => {
+      if (!payload?.bookingId || payload.bookingId === id) {
+        load();
+      }
+    });
+  }, [subscribe, id, load]);
 
   const handleDownloadPdf = async () => {
     try {
@@ -190,13 +206,31 @@ export const BookingDetailsPage = () => {
           </div>
         )}
 
+        {booking.paymentStatus === 'UNDER_VERIFICATION' && (
+          <div className="alert alert-info" style={{ marginBottom: 0 }}>
+            <span>
+              <strong>Payment Under Verification:</strong> Your UPI UTR (
+              <code>{payment?.utrNumber || 'Submitted'}</code>) is being verified against our bank/UPI
+              transactions. Your QR & PDF ticket will appear here as soon as an Admin confirms receipt.
+            </span>
+          </div>
+        )}
+
+        {booking.paymentStatus === 'REJECTED' && (
+          <div className="alert alert-error" style={{ marginBottom: 0 }}>
+            <span>
+              <strong>Payment Rejected:</strong> {payment?.rejectionReason || 'Transaction could not be verified.'}
+            </span>
+          </div>
+        )}
+
         <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 14, fontSize: '0.88rem', color: 'var(--text-secondary)', display: 'grid', gap: 6 }}>
           <div><strong>Payment Status:</strong> {booking.paymentStatus}</div>
-          {payment?.razorpayOrderId && (
-            <div><strong>Order ID:</strong> {payment.razorpayOrderId}</div>
+          {payment?.paymentReference && (
+            <div><strong>Payment Reference:</strong> {payment.paymentReference}</div>
           )}
-          {payment?.razorpayPaymentId && (
-            <div><strong>Payment Reference:</strong> {payment.razorpayPaymentId}</div>
+          {payment?.utrNumber && (
+            <div><strong>UPI UTR Number:</strong> {payment.utrNumber}</div>
           )}
           {booking.refundStatus !== 'NONE' && (
             <div>

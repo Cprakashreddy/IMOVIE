@@ -7,7 +7,6 @@ import {
   lockSeatsAndCreateBooking,
   releaseExpiredLocks,
 } from '../services/seatLockService.js';
-import { createRazorpayRefund, isRazorpayConfigured } from '../services/razorpayService.js';
 import {
   createQrToken,
   generateQrDataUrl,
@@ -108,12 +107,15 @@ export const getBookingById = async (req, res, next) => {
       booking,
       payment: payment
         ? {
-            razorpayOrderId: payment.razorpayOrderId,
-            razorpayPaymentId: payment.razorpayPaymentId,
+            paymentReference: payment.paymentReference,
+            utrNumber: payment.utrNumber,
             status: payment.status,
             amountInInr: payment.amountInInr,
+            submittedAt: payment.submittedAt,
+            verifiedAt: payment.verifiedAt,
+            rejectionReason: payment.rejectionReason,
+            isLateConflict: payment.isLateConflict,
             refundId: payment.refundId,
-            failureReason: payment.failureReason,
           }
         : null,
     });
@@ -156,23 +158,14 @@ export const cancelBooking = async (req, res, next) => {
       { $pull: { bookedSeats: { $in: seatNumbers } } }
     );
 
-    const payment = await Payment.findOne({ bookingId: booking._id, status: 'CAPTURED' });
-    let refundId = `rfnd_local_${Date.now()}`;
-    let refundStatus = 'PROCESSED';
-
-    if (payment?.razorpayPaymentId && isRazorpayConfigured()) {
-      const refund = await createRazorpayRefund({
-        paymentId: payment.razorpayPaymentId,
-        amountInPaise: payment.amountInPaise,
-        notes: { bookingReference: booking.bookingReference },
-      });
-      refundId = refund.id;
-      refundStatus = refund.status === 'processed' ? 'PROCESSED' : 'INITIATED';
-    }
+    const payment = await Payment.findOne({ bookingId: booking._id, status: 'VERIFIED' });
+    const refundId = `rfnd_upi_${Date.now()}`;
+    const refundStatus = 'PROCESSED';
 
     if (payment) {
-      payment.status = 'REFUNDED';
+      payment.status = 'REJECTED';
       payment.refundId = refundId;
+      payment.rejectionReason = 'Booking cancelled and refunded';
       await payment.save();
     }
 
@@ -211,10 +204,10 @@ export const getBookingTicketQr = async (req, res, next) => {
     if (String(booking.userId) !== String(req.user._id) && req.user.role !== 'admin') {
       return res.status(403).json({ success: false, message: 'Access denied.' });
     }
-    if (booking.bookingStatus !== 'CONFIRMED' || booking.paymentStatus !== 'PAID') {
+    if (booking.bookingStatus !== 'CONFIRMED' || !['VERIFIED', 'PAID'].includes(booking.paymentStatus)) {
       return res.status(400).json({
         success: false,
-        message: 'QR ticket is only available for confirmed & paid bookings.',
+        message: 'QR ticket is only available after Admin verifies your UPI payment.',
       });
     }
 
@@ -260,10 +253,10 @@ export const downloadBookingTicketPdf = async (req, res, next) => {
     if (String(booking.userId) !== String(req.user._id) && req.user.role !== 'admin') {
       return res.status(403).json({ success: false, message: 'Access denied.' });
     }
-    if (booking.bookingStatus !== 'CONFIRMED' || booking.paymentStatus !== 'PAID') {
+    if (booking.bookingStatus !== 'CONFIRMED' || !['VERIFIED', 'PAID'].includes(booking.paymentStatus)) {
       return res.status(400).json({
         success: false,
-        message: 'PDF ticket download is only available for confirmed & paid bookings.',
+        message: 'PDF ticket download is only available after Admin verifies your UPI payment.',
       });
     }
 

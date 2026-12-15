@@ -1,6 +1,7 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import { LocationProvider } from './context/LocationContext';
+import { SocketProvider } from './context/SocketContext';
 import { MainLayout } from './layouts/MainLayout';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { HomePage } from './pages/HomePage';
@@ -22,7 +23,8 @@ export function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
-        <LocationProvider>
+        <SocketProvider>
+          <LocationProvider>
           <Routes>
             <Route element={<MainLayout />}>
               <Route path="/" element={<HomePage />} />
@@ -99,7 +101,8 @@ export function App() {
               <Route path="*" element={<Navigate to="/" replace />} />
             </Route>
           </Routes>
-        </LocationProvider>
+          </LocationProvider>
+        </SocketProvider>
       </AuthProvider>
     </BrowserRouter>
   );

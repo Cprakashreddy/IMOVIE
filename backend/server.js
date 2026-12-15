@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import http from 'http';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -15,12 +16,15 @@ import paymentRoutes from './routes/paymentRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
 import ownerRoutes from './routes/ownerRoutes.js';
 import aiRoutes from './routes/aiRoutes.js';
-import { handleWebhook } from './controllers/paymentController.js';
 import { startSeatLockCleanupJob } from './services/seatLockService.js';
+import { initRealtime } from './services/realtimeService.js';
 import { notFoundHandler, errorHandler } from './middleware/errorMiddleware.js';
 
 const app = express();
 const PORT = process.env.PORT || 5001;
+
+// Trust reverse proxy (Render / Vercel) for rate-limiting & IP headers
+app.set('trust proxy', 1);
 
 // Initialize external services
 initFirebaseAdmin();
@@ -54,16 +58,13 @@ const apiLimiter = rateLimit({
 });
 app.use('/api', apiLimiter);
 
-// Razorpay Webhook MUST receive raw body for HMAC SHA256 signature verification
-app.post('/api/payments/webhook', express.raw({ type: 'application/json' }), handleWebhook);
-
 app.use(express.json({ limit: '1mb' }));
 
 // Health check
 app.get('/api/health', (req, res) => {
   res.status(200).json({
     success: true,
-    service: 'IMovies API (Phase 1 & 2)',
+    service: 'IMovies API',
     timestamp: new Date().toISOString(),
   });
 });
@@ -87,7 +88,9 @@ app.use(errorHandler);
 const startServer = async () => {
   await connectDB();
   startSeatLockCleanupJob();
-  app.listen(PORT, () => {
+  const httpServer = http.createServer(app);
+  initRealtime(httpServer, allowedOrigins);
+  httpServer.listen(PORT, () => {
     console.log(`IMovies backend server running on http://localhost:${PORT}`);
   });
 };

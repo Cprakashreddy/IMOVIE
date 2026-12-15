@@ -5,13 +5,33 @@ const citySchema = new mongoose.Schema(
     name: {
       type: String,
       required: [true, 'City name is required'],
-      unique: true,
+      trim: true,
+    },
+    district: {
+      type: String,
+      default: '',
       trim: true,
     },
     state: {
       type: String,
       required: [true, 'State name is required'],
       trim: true,
+    },
+    pinCode: {
+      type: String,
+      default: '',
+      trim: true,
+      index: true,
+    },
+    type: {
+      type: String,
+      enum: ['city', 'town', 'village', 'district', 'locality'],
+      default: 'city',
+    },
+    source: {
+      type: String,
+      enum: ['seeded', 'nominatim', 'admin'],
+      default: 'seeded',
     },
     slug: {
       type: String,

@@ -48,7 +48,7 @@ const bookingSchema = new mongoose.Schema(
     },
     paymentStatus: {
       type: String,
-      enum: ['PENDING', 'PAID', 'FAILED', 'REFUNDED'],
+      enum: ['PENDING', 'UNDER_VERIFICATION', 'VERIFIED', 'REJECTED', 'EXPIRED', 'PAID', 'FAILED', 'REFUNDED'],
       default: 'PENDING',
       index: true,
     },

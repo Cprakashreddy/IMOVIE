@@ -7,7 +7,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "seed": "node utils/seed.js"
+    "seed": "node utils/seed.js",
+    "migrate:payments": "node utils/migratePayments.js"
   },
   "dependencies": {
     "@google/generative-ai": "^0.24.1",
@@ -25,6 +26,6 @@
     "nodemailer": "^10.6.6",
     "pdfkit": "^0.21.0",
     "qrcode": "^1.5.4",
-    "razorpay": "^2.9.8"
+    "socket.io": "^4.8.4"
   }
 }
