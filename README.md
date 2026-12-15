@@ -81,6 +81,7 @@ Open `http://localhost:5173`.
 
 ---
 
+Live url  : https://imovie-ruby.vercel.app/
 ## Demo Accounts (Seeded)
 - **Customer**: `customer@imovies.in` / `Password@123`
 - **Theatre Owner**: `owner@imovies.in` / `Owner@123`
