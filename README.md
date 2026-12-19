@@ -47,7 +47,7 @@ IMovies/
 - **User**: `name`, `email` (unique), `phone` (unique `+91[6-9]\d{9}`), `passwordHash`, `role` (`customer` | `owner` | `admin`), `isPhoneVerified`, `preferredCityId`, `otpHash` (never plain-text).
 - **City**: `name`, `state`, `slug`, `center` (GeoJSON `Point`, `2dsphere` index), `isPopular`, `isActive`.
 - **Theatre**: `name`, `cityId` (ref `City`), `address`, `location` (GeoJSON `Point`, `2dsphere` index), `screens`, `amenities`, `isDemo`, `isActive`.
-- **Screen**: `theatreId` (ref `Theatre`), `name`, `format`, `rows` (`A–F` Regular, `G–P` Premium, `Q–Z` Recliner Balcony = 400 seats), `totalSeats`.
+- **Screen**: `theatreId` (ref `Theatre`), `name`, `format`, `rows` (`A–F` Regular, `G–P` Premium, `Q–S` Recliner Balcony = 296 seats), `totalSeats`.
 - **Show**: `movieId`, `theatreId`, `screenId`, `cityId`, `showDate`, `startTime`, `pricing` (`Regular`, `Premium`, `Recliner`), `bookedSeats`, `lockedSeats` (`seatNumber`, `userId`, `bookingId`, `lockedUntil`).
 - **Booking**: `userId`, `showId`, `seats`, `convenienceFee`, `totalAmount`, `bookingStatus` (`PENDING`, `CONFIRMED`, `CANCELLED`, `EXPIRED`), `paymentStatus`, `bookingReference`, `qrToken`, `ticketUsed`, `ticketUsedAt`, `refundId`, `refundStatus`.
 - **Payment**: `bookingId`, `userId`, `razorpayOrderId`, `razorpayPaymentId`, `razorpaySignature`, `amountInPaise`, `status`, `webhookEvents`.
@@ -94,8 +94,8 @@ Live url  : https://imovie-ruby.vercel.app/
 ### 1. Firebase SMS OTP
 Set `VITE_FIREBASE_*` in `frontend/.env` and `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` in `backend/.env`. When omitted in local dev, the bcrypt-hashed OTP fallback (`ALLOW_DEV_OTP_FALLBACK=true`) is used.
 
-### 2. Razorpay Test Mode & UPI QR Checkout
-- If `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` are omitted or left as placeholders, checkout uses the built-in **PhonePe UPI QR** modal (`POST /api/payments/create-order` + `POST /api/payments/confirm-upi`).
+### 2. UPI QR Checkout
+- PhonePe UPI QR** modal (`POST /api/payments/create-order` + `POST /api/payments/confirm-upi`).
 - For Razorpay Test Mode, set `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET` in `backend/.env`. Keep Test Mode and Live Mode credentials separate.
 
 ### 3. Deployment (Vercel + Render + MongoDB Atlas + Cloudinary + Gemini)
